@@ -32,7 +32,7 @@ import { useApp } from '../state/AppState';
 //
 // The LAYOUT is deliberately unchanged: section order still lives in this file's JSX, and
 // every component below is the same one it always was. Only the data moved.
-import { useCmsRails, useCmsSections } from '../hooks/useCmsContent';
+import { refreshCms, useCmsRails, useCmsSections } from '../hooks/useCmsContent';
 import { openLocationPicker, usePlace, usePlaceCity } from '../state/location';
 import { placeLabel } from '../services/geo';
 import type { CmsItem, CmsSection } from '../content/types';
@@ -711,7 +711,12 @@ export default function HomeScreen() {
   }, []);
 
 
-  const onRefresh = () => { setRefreshing(true); setReloadKey((k) => k + 1); };
+  const onRefresh = () => {
+    setRefreshing(true);
+    setReloadKey((k) => k + 1);
+    // Force past the CMS client TTL so a just-published home config lands now, not in 15 minutes.
+    void refreshCms(city);
+  };
   // Card taps zoom via the global ProductCard (zoom is built into it now).
 
   // ── Adaptive header tint (Amazon/Blinkit-style) ──

@@ -54,12 +54,17 @@ const TTL_MS = 15 * 60_000;
 const PERSIST_VERSION = 1;
 const persistKey = (gender: CmsGender) => `cms.home.v${PERSIST_VERSION}.${gender}`;
 
-export function getHomeContent(gender: CmsGender, city?: string | null): Promise<HomeContent> {
+export function getHomeContent(
+  gender: CmsGender,
+  city?: string | null,
+  opts: { force?: boolean } = {},
+): Promise<HomeContent> {
   const params = new URLSearchParams({ gender });
   if (city) params.set('city', city);
   return cachedGet<HomeContent>(`/cms/home?${params.toString()}`, {
     auth: false,
     ttlMs: TTL_MS,
+    ...(opts.force ? { force: true } : {}),
   });
 }
 

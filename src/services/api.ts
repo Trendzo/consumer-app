@@ -175,13 +175,15 @@ const keyFor = (path: string) => `${authToken ? 'a' : 'g'}:${path}`;
 
 export async function cachedGet<T>(
   path: string,
-  opts: { ttlMs?: number; auth?: boolean; signal?: AbortSignal } = {},
+  opts: { ttlMs?: number; auth?: boolean; signal?: AbortSignal; force?: boolean } = {},
 ): Promise<T> {
   const { ttlMs = DEFAULT_TTL_MS } = opts;
   const key = keyFor(path);
 
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < ttlMs) return hit.value as T;
+  // `force` (pull-to-refresh) skips the fresh-TTL short-circuit so the request always goes to the
+  // network — but still carries the stale ETag below, so an unchanged resource costs a cheap 304.
+  if (!opts.force && hit && Date.now() - hit.at < ttlMs) return hit.value as T;
 
   let flight = inFlight.get(key);
   if (!flight) {

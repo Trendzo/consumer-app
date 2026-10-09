@@ -75,6 +75,52 @@ function subscribeRails(cb: () => void): () => void {
 
 const getRailsVersion = (): number => railsVersion;
 
+/**
+ * Explicit-refresh notifications (pull-to-refresh). Separate from the rails store on purpose: a
+ * routine prefetch of the OTHER rail bumps rails but must NOT repaint the rail on screen, whereas a
+ * user-driven refresh must land everywhere — including `useCmsContent`/`useCmsSections`, which do
+ * not subscribe to rails. So those subscribe to this store instead.
+ */
+let refreshVersion = 0;
+const refreshListeners = new Set<() => void>();
+function notifyRefresh(): void {
+  refreshVersion += 1;
+  for (const listener of refreshListeners) listener();
+}
+function subscribeRefresh(cb: () => void): () => void {
+  refreshListeners.add(cb);
+  return () => {
+    refreshListeners.delete(cb);
+  };
+}
+const getRefreshVersion = (): number => refreshVersion;
+
+/**
+ * Force-revalidate one rail past the client TTL and, when the published content actually changed,
+ * swap it in everywhere. This is what makes a just-published CMS change appear on pull-to-refresh
+ * instead of waiting out the 15-minute freshness window. Never throws — a failed refresh leaves the
+ * screen on its last-good content.
+ */
+async function refreshRail(gender: CmsGender, city?: string | null): Promise<void> {
+  try {
+    const next = await getHomeContent(gender, city, { force: true });
+    if (!next || !Array.isArray(next.sections) || next.sections.length === 0) return;
+    // A 304 hands back the very object already in `lastKnown` — nothing changed, nothing to repaint.
+    if (next === lastKnown[gender]) return;
+    lastKnown[gender] = next;
+    writePersisted(gender, next);
+    bumpRails();
+    notifyRefresh();
+  } catch {
+    /* keep what is on screen */
+  }
+}
+
+/** Pull-to-refresh entry point: force-revalidate both rails. Never rejects. */
+export function refreshCms(city?: string | null): Promise<void> {
+  return Promise.all([refreshRail('her', city), refreshRail('him', city)]).then(() => undefined);
+}
+
 const OTHER_RAIL: Record<CmsGender, CmsGender> = { her: 'him', him: 'her' };
 
 /** Rails with a prefetch in flight, so two mounts don't both start one. */
@@ -140,6 +186,11 @@ export function useCmsContent(gender: CmsGender, city?: string | null): CmsConte
     status: 'loading',
     gender,
   }));
+
+  // Re-render on an explicit pull-to-refresh so a force-fetched payload lands here too — this hook
+  // backs useCmsSections, which does not subscribe to the rails store. Routine prefetches bump
+  // rails only, so they never repaint the rail on screen through this subscription.
+  useSyncExternalStore(subscribeRefresh, getRefreshVersion, getRefreshVersion);
 
   /**
    * Resolved during RENDER, not in an effect — this is the keystone of the flip feeling instant.
