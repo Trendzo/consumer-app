@@ -15,7 +15,7 @@ import { useZoom } from '../navigation/ZoomTransition';
 import { CatalogError } from '../components/CatalogState';
 import { useCatalogProducts } from '../hooks/useCatalogProducts';
 import type { Product } from '../data/mockData';
-import { listProducts } from '../services/catalog';
+import { listProducts, listBrands, listCategories } from '../services/catalog';
 import { useApp } from '../state/AppState';
 import {
   getRecentSearches, addRecentSearch, removeRecentSearch, clearRecentSearches,
@@ -35,6 +35,9 @@ export default function SearchScreen() {
   const insets = useSafeAreaInsets();
 
   const [q, setQ] = useState('');
+  // The term the shopper actually chose (tapped a suggestion / hit search). Typing shows keyword
+  // SUGGESTIONS; only a committed term shows the product results grid. Empty = suggestions mode.
+  const [committed, setCommitted] = useState('');
   const { gender } = useApp();
   const { openZoom } = useZoom();
   const zoomRefs = useRef<{ [k: string]: any }>({});
@@ -61,6 +64,69 @@ export default function SearchScreen() {
     if (!clean) return;
     addRecentSearch(clean).then(setRecents).catch(() => {});
   }, []);
+
+  // Keyword suggestion sources: brands and categories, fetched once (both are small, cached in the
+  // catalog service) so the typeahead is instant and works offline from cache. No per-keystroke
+  // network — the suggestions are filtered client-side.
+  const [brandNames, setBrandNames] = useState<string[]>([]);
+  const [categoryLabels, setCategoryLabels] = useState<string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    listBrands()
+      .then((bs) => { if (!cancelled) setBrandNames(bs.map((b) => b.name).filter(Boolean)); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    listCategories(gender)
+      .then((cs) => { if (!cancelled) setCategoryLabels(cs.map((c) => c.label).filter(Boolean)); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [gender]);
+
+  /**
+   * Keyword suggestions for what is typed: the raw term first (so "search exactly this" is always
+   * one tap away), then matching recents, categories and brands. Case-insensitive substring match,
+   * de-duplicated, capped. These are KEYWORDS — tapping one runs the search, it does not open a
+   * product.
+   */
+  type Suggestion = { text: string; kind: 'term' | 'recent' | 'category' | 'brand' };
+  const suggestions = React.useMemo<Suggestion[]>(() => {
+    const term = q.trim();
+    if (!term) return [];
+    const low = term.toLowerCase();
+    const seen = new Set<string>();
+    const out: Suggestion[] = [];
+    const add = (text: string, kind: Suggestion['kind']) => {
+      const t = text.trim();
+      const key = t.toLowerCase();
+      if (!t || seen.has(key)) return;
+      seen.add(key);
+      out.push({ text: t, kind });
+    };
+    add(term, 'term');
+    for (const r of recents) if (r.toLowerCase().includes(low)) add(r, 'recent');
+    for (const c of categoryLabels) if (c.toLowerCase().includes(low)) add(c, 'category');
+    for (const b of brandNames) if (b.toLowerCase().includes(low)) add(b, 'brand');
+    return out.slice(0, 8);
+  }, [q, recents, categoryLabels, brandNames]);
+
+  /** Typing goes back to suggestions mode — a new query means the old results no longer apply. */
+  const onChangeQ = useCallback((v: string) => {
+    setQ(v);
+    setCommitted((c) => (c ? '' : c));
+  }, []);
+
+  /** Pick a keyword → show its product results (and remember it). */
+  const selectSuggestion = useCallback((term: string) => {
+    const clean = term.trim();
+    if (!clean) return;
+    setQ(clean);
+    setCommitted(clean);
+    commitSearch(clean);
+    Keyboard.dismiss();
+  }, [commitSearch]);
 
   // ── slide-down entrance: 0 = parked above the screen, 1 = in place ──
   const p = useSharedValue(0);
@@ -123,7 +189,7 @@ export default function SearchScreen() {
    *  nothing else in the effect's deps would fire it again. */
   const [retryKey, setRetryKey] = useState(0);
   useEffect(() => {
-    const term = q.trim();
+    const term = committed.trim();
     if (!term) { setResults([]); setSearching(false); setWidened(false); setFailed(false); return; }
     setSearching(true);
     setFailed(false);
@@ -165,7 +231,7 @@ export default function SearchScreen() {
         .finally(() => { if (!cancelled) setSearching(false); });
     }, 300);
     return () => { cancelled = true; clearTimeout(t); ac.abort(); };
-  }, [q, gender, retryKey]);
+  }, [committed, gender, retryKey]);
 
   // Suggestions-view rail: newest live listings on this rail, four of them.
   const { products: popularAll, status: popularStatus } = useCatalogProducts({ gender, sort: 'newest', limit: 4 });
@@ -197,14 +263,14 @@ export default function SearchScreen() {
             <TextInput
               ref={inputRef}
               value={q}
-              onChangeText={setQ}
-              onSubmitEditing={() => commitSearch(q)}
+              onChangeText={onChangeQ}
+              onSubmitEditing={() => selectSuggestion(q)}
               returnKeyType="search"
               placeholder="Search fits, brands, vibes..."
               placeholderTextColor={C.dim}
               style={[T.body, { flex: 1, padding: 0 }]}
             />
-            {q.length > 0 && <Pressable onPress={() => setQ('')} hitSlop={8}><Feather name="x" size={14} color={C.ink} /></Pressable>}
+            {q.length > 0 && <Pressable onPress={() => { setQ(''); setCommitted(''); }} hitSlop={8}><Feather name="x" size={14} color={C.ink} /></Pressable>}
           </View>
           <Pressable onPress={goClose} hitSlop={8}>
             <Text style={[T.button, { color: C.ink }]}>Cancel</Text>
@@ -218,7 +284,7 @@ export default function SearchScreen() {
               suggestions ScrollView. The two modes are mutually exclusive, so this
               costs no layout change and stops 30 cards (each previously wrapped in
               its own staggered Moti animation) mounting at once. */}
-          {q.length > 0 ? (
+          {committed ? (
             <FlatList
               data={results}
               keyExtractor={keyExtractor}
@@ -233,7 +299,7 @@ export default function SearchScreen() {
               contentContainerStyle={{ paddingTop: SP.l, paddingBottom: 60, paddingHorizontal: SP.l }}
               ListHeaderComponent={
                 <View style={{ marginBottom: SP.m }}>
-                  <Text style={[T.caption]}>{searching ? `Searching "${q}"…` : `${results.length} results for "${q}"`}</Text>
+                  <Text style={[T.caption]}>{searching ? `Searching "${committed}"…` : `${results.length} results for "${committed}"`}</Text>
                   {/* Say so when the rail had nothing and we looked wider — the
                       shopper should know why they are seeing the other rail. */}
                   {!searching && widened && results.length > 0 && (
@@ -249,6 +315,22 @@ export default function SearchScreen() {
                 </View>
               }
             />
+          ) : q.trim().length > 0 ? (
+            /* TYPING — keyword suggestions, not products. Tapping one shows that term's results. */
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingTop: SP.s, paddingBottom: 60 }}>
+              {suggestions.map((sug) => (
+                <Pressable
+                  key={`${sug.kind}:${sug.text}`}
+                  onPress={() => selectSuggestion(sug.text)}
+                  style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 14, paddingHorizontal: SP.l, gap: 12 }}
+                >
+                  <Feather name={sug.kind === 'recent' ? 'clock' : 'search'} size={16} color={C.dim} />
+                  <Text style={[T.body, { flex: 1 }]} numberOfLines={1}>{sug.text}</Text>
+                  {sug.kind === 'brand' && <Text style={[T.micro, { color: C.dim, textTransform: 'uppercase' }]}>Brand</Text>}
+                  {sug.kind === 'category' && <Text style={[T.micro, { color: C.dim, textTransform: 'uppercase' }]}>Category</Text>}
+                </Pressable>
+              ))}
+            </ScrollView>
           ) : (
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingTop: SP.l, paddingBottom: 60 }}>
             {(
@@ -269,7 +351,7 @@ export default function SearchScreen() {
                     {recents.map((r) => (
                       <Pressable
                         key={r}
-                        onPress={() => { setQ(r); commitSearch(r); }}
+                        onPress={() => selectSuggestion(r)}
                         style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 12, gap: 10 }}
                       >
                         <Feather name="clock" size={14} color={C.dim} />
@@ -289,7 +371,7 @@ export default function SearchScreen() {
                   <Text style={[T.h2, { textTransform: 'uppercase', marginBottom: SP.m }]}>Trending</Text>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                     {TRENDING.map((t) => (
-                      <Chip key={t} label={`#${t}`} onPress={() => { setQ(t); commitSearch(t); }} />
+                      <Chip key={t} label={`#${t}`} onPress={() => selectSuggestion(t)} />
                     ))}
                   </View>
                 </View>
