@@ -280,6 +280,8 @@ export default function ReviewOrderScreen() {
    * written directly by the save. (Same reason AppState keeps a tokenRef for requireAuth.)
    */
   const profileCompleteRef = useRef(false);
+  // The idempotency key of the placement attempt in flight, tied to the exact cart it was made for.
+  const attemptKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   profileCompleteRef.current = !!user?.profileComplete;
   const [placing, setPlacing] = useState(false);
   // Pickup only: the store's upcoming windows, and the one the customer picked.
@@ -535,7 +537,7 @@ export default function ReviewOrderScreen() {
     setPlacing(true);
     let gatewayOrderId: string | null = null;
     try {
-      const res = await placeGroupOrder({
+      const request = {
         items: items.map((it) => ({ variantId: it.variantId as string, qty: it.qty })),
         deliveryMethod: apiMethod,
         paymentMethod: effectivePayId,
@@ -555,8 +557,24 @@ export default function ReviewOrderScreen() {
         // Redeem points only when the customer opted in AND has a balance.
         ...(useReward && rewardPoints > 0 ? { pointsToRedeem: rewardPoints } : {}),
         ...(applyWallet ? { applyWallet: true } : {}),
-        idempotencyKey: newIdempotencyKey(),
-      });
+      };
+      // ONE key per cart attempt. A fresh key on every press meant a timeout followed by a retry
+      // placed the order twice (and charged for both); with a stable key the server replays the first
+      // placement instead. The key is dropped on success and whenever the cart changes.
+      const fingerprint = JSON.stringify(request);
+      if (attemptKeyRef.current?.fingerprint !== fingerprint) {
+        attemptKeyRef.current = { fingerprint, key: newIdempotencyKey() };
+      }
+      const res = await placeGroupOrder({ ...request, idempotencyKey: attemptKeyRef.current.key });
+      // A replay hands back the ORIGINAL placement. If that order has since been cancelled or its
+      // payment failed, there is nothing to pay and nothing to show as a success: start a fresh
+      // attempt on the next press instead of walking into the success screen.
+      if (!res.payment && res.orders.some((o) => o.status === 'cancelled' || o.status === 'payment_failed')) {
+        attemptKeyRef.current = null;
+        showToast('Order not placed', 'That attempt expired — please place the order again', 'x');
+        return;
+      }
+      attemptKeyRef.current = null;
 
       const firstOrderId = res.orders[0]?.orderId ?? '';
 
@@ -580,6 +598,8 @@ export default function ReviewOrderScreen() {
       setTimeout(() => nav.navigate('OrderSuccess', { orderId: firstOrderId, method: apiMethod }), 200);
     } catch (e: any) {
       if (gatewayOrderId) {
+        // This attempt is over (the order is saved as unpaid): the next press is a new placement.
+        attemptKeyRef.current = null;
         // The order exists but is unpaid — fail the attempt, then send the customer
         // to tracking where "Retry payment" lives, rather than dropping them here.
         await reportPaymentFailed(gatewayOrderId, e?.message || 'dismissed').catch(() => {});
