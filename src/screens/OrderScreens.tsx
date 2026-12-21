@@ -7,8 +7,8 @@ import { C, T, SP, BORDER, rf, HELV} from '../theme/brutal';
 import { ScreenHeader, BrutalButton, BrutalStatusBar, FadeInUp, CachedImage } from '../components/Brutal';
 import { useApp } from '../state/AppState';
 import {
-  listOrders, getOrder, cancelOrder, retryPayment, verifyPayment, reportPaymentFailed,
-  type OrderListRow, type OrderDetail,
+  listOrders, getOrder, getOrderDocuments, cancelOrder, retryPayment, verifyPayment, reportPaymentFailed,
+  type OrderListRow, type OrderDetail, type OrderDocuments,
 } from '../services/orders';
 import { openRazorpayCheckout } from '../services/razorpay-checkout';
 import { listReturns, type ReturnRow } from '../services/returns';
@@ -90,6 +90,7 @@ export function OrderTrackingScreen() {
   const orderId: string | undefined = route.params?.orderId ?? lastOrder?.id;
 
   const [order, setOrder] = useState<OrderDetail | null>(null);
+  const [docs, setDocs] = useState<OrderDocuments | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -101,6 +102,11 @@ export function OrderTrackingScreen() {
     try {
       const o = await getOrder(orderId);
       if (mounted.current) { setOrder(o); setErr(null); }
+      // Tax documents exist once the order was delivered; a failure here must not hide the order.
+      if (o.status === 'delivered' || o.status === 'closed') {
+        const d = await getOrderDocuments(orderId).catch(() => null);
+        if (mounted.current && d) setDocs(d);
+      }
     } catch (e: any) {
       if (mounted.current) setErr(e?.message || 'Could not load this order');
     } finally {
@@ -341,6 +347,9 @@ export function OrderTrackingScreen() {
         {/* ═══ REFUNDS — including cancellation refunds ═══ */}
         <RefundBlock refunds={order.refunds ?? []} />
 
+        {/* ═══ TAX DOCUMENTS — invoice + credit notes ═══ */}
+        <DocumentsBlock docs={docs} showToast={showToast} />
+
         {/* ═══ HANDOVER PROOF — OTP (door) or pickup code (counter) ═══ */}
         {proof && (
           <View style={[{ marginTop: SP.m, padding: SP.l, backgroundColor: C.white, alignItems: 'center' }, BORDER(1)]}>
@@ -513,6 +522,42 @@ function refundNote(r: NonNullable<OrderDetail['refunds']>[number]): string {
   // destination at all) still reads exactly as it always did.
   const dest = r.primaryDestination ?? 'original_tender';
   return (DESTINATION_NOTE[dest] ?? DESTINATION_NOTE.original_tender!)[key];
+}
+
+/** The order's tax invoice and any credit notes. Each opens the PDF through a short-lived signed link. */
+function DocumentsBlock({ docs, showToast }: { docs: OrderDocuments | null; showToast: ReturnType<typeof useApp>['showToast'] }) {
+  if (!docs || (docs.invoices.length === 0 && docs.creditNotes.length === 0)) return null;
+  const open = (url: string | null) => {
+    if (!url) { showToast('Not ready', 'This document is still being prepared. Try again in a moment.', 'file-text'); return; }
+    Linking.openURL(url).catch(() => showToast('Could not open', 'No app available to open this PDF', 'alert-circle'));
+  };
+  const rows = [
+    ...docs.invoices.map((d) => ({ key: d.id, label: 'Tax invoice', number: d.number, sub: null as string | null, url: d.pdfUrl })),
+    ...docs.creditNotes.map((d) => ({ key: d.id, label: 'Credit note', number: d.number, sub: d.invoiceNumber ? `Against ${d.invoiceNumber}` : null, url: d.pdfUrl })),
+  ];
+  return (
+    <View style={{ marginTop: SP.l }}>
+      <Text style={[T.label]}>Invoices</Text>
+      <View style={[{ marginTop: SP.s }, BORDER(1)]}>
+        {rows.map((r, i) => (
+          <Pressable
+            key={r.key}
+            onPress={() => open(r.url)}
+            accessibilityRole="button"
+            accessibilityLabel={`${r.label} ${r.number}`}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: SP.m, padding: SP.m, borderTopWidth: i > 0 ? 1 : 0, borderColor: C.hairline }}
+          >
+            <Feather name="file-text" size={18} color={C.ink} />
+            <View style={{ flex: 1 }}>
+              <Text style={[T.bodyB]}>{r.label}</Text>
+              <Text style={[T.micro, { color: C.dim, marginTop: 2 }]}>{r.sub ? `${r.number} · ${r.sub}` : r.number}</Text>
+            </View>
+            <Feather name="download" size={16} color={C.dim} />
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
 }
 
 /**

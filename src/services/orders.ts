@@ -235,6 +235,15 @@ export const listOrders = () => request<OrderListRow[]>('/consumer/checkout/orde
 export const getOrder = (id: string) =>
   request<OrderDetail>(`/consumer/checkout/orders/${encodeURIComponent(id)}`);
 
+/** The customer's tax invoices and credit notes for an order; each pdfUrl is a short-lived signed link. */
+export type OrderDocuments = {
+  invoices: { id: string; number: string; kind: string; issuedAt: string | null; totalPaise: number; pdfUrl: string | null }[];
+  creditNotes: { id: string; number: string; invoiceNumber: string | null; issuedAt: string; totalPaise: number; pdfUrl: string | null }[];
+};
+
+export const getOrderDocuments = (id: string) =>
+  request<OrderDocuments>(`/consumer/checkout/orders/${encodeURIComponent(id)}/invoices`);
+
 export const cancelOrder = (id: string, reason?: string) =>
   request<unknown>(`/consumer/checkout/orders/${encodeURIComponent(id)}/cancel`, {
     method: 'POST',
