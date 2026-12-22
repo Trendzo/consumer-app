@@ -33,13 +33,6 @@ const LINKS: { label: string; screen?: string; url?: string }[] = [
   { label: 'Grievance Redressal', url: GRIEVANCE_MAILTO },
 ];
 
-const PROFILE_TIERS: Array<{ name: string; min: number }> = [
-  { name: 'BRONZE', min: 0 },
-  { name: 'SILVER', min: 1000 },
-  { name: 'GOLD', min: 5000 },
-  { name: 'PLATINUM', min: 10000 },
-];
-
 export default function ProfileScreen() {
   // Real points from GET /consumer/loyalty — this chip showed the literal 1,240
   // to every customer, including signed-out ones.

@@ -506,18 +506,20 @@ export function LoyaltyRewardsScreen() {
   // Real balance from GET /consumer/loyalty. This was the literal 1240, so every
   // customer saw the same made-up tier and the same distance to the next one.
   const [points, setPoints] = useState(0);
+  // The tier follows points EARNED over the account's life (spending points never demotes), not the balance.
+  const [earned, setEarned] = useState(0);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     let cancelled = false;
     getLoyalty({ limit: 1 })
-      .then((l) => { if (!cancelled) setPoints(l.balancePoints); })
+      .then((l) => { if (!cancelled) { setPoints(l.balancePoints); setEarned(l.lifetimeEarnedPoints); } })
       .catch(() => { /* signed out / offline — show zero, never a fake balance */ })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, []);
   const cfg = useAppConfig();
   const TIERS = cfg.loyalty.tiers;
-  const t = tierFor(points, cfg);
+  const t = tierFor(earned, cfg);
   const currentTier = t.current;
   const nextTier = t.next;
   const curIdx = TIERS.findIndex((x) => x.name === currentTier.name);
