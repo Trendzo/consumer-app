@@ -230,7 +230,7 @@ export function SavedAddressesScreen() {
   // shipping a wrong one, and a wrong coordinate silently misroutes the order.
   const canSave =
     !!form.line1.trim() && !!form.city.trim() &&
-    /^\d{6}$/.test(form.pincode.trim()) && form.stateCode.trim().length === 2 &&
+    /^\d{6}$/.test(form.pincode.trim()) && /^\d{2}$/.test(form.stateCode.trim()) &&
     form.lat != null && form.lng != null;
 
   const onSave = () => {
