@@ -896,7 +896,7 @@ export function ReferralRewardsScreen() {
         <SectionHead title="Your stats" />
         <View style={{ paddingHorizontal: SP.l }}>
           <View style={[{ flexDirection: 'row', overflow: 'hidden' }, BORDER(1)]}>
-            {[{ label: 'INVITED', value: String(invited), green: false }, { label: 'JOINED', value: String(invited), green: false }, { label: 'POINTS EARNED', value: String(earned), green: true }].map((s, i) => (
+            {[{ label: 'JOINED', value: String(invited), green: false }, { label: 'WAITING', value: String(ref?.pendingCount ?? 0), green: false }, { label: 'POINTS EARNED', value: String(earned), green: true }].map((s, i) => (
               <View key={i} style={[{ flex: 1, paddingVertical: SP.l, alignItems: 'center', backgroundColor: C.white }, i > 0 && { borderLeftWidth: 1, borderColor: C.hairline }]}>
                 <Text style={[T.h1, s.green && { color: C.green }]}>{s.value}</Text>
                 <Text style={[T.micro, { color: C.dim, marginTop: 4, textTransform: 'uppercase', letterSpacing: 0.5 }]}>{s.label}</Text>
@@ -909,9 +909,9 @@ export function ReferralRewardsScreen() {
         <View style={{ paddingHorizontal: SP.l }}>
           {[
             { i: 1, t: 'Share your code', sub: code ? `Send ${code} to your friends` : 'Sign in to get your code' },
-            { i: 2, t: 'Friend signs up', sub: 'They apply the code at checkout' },
-            { i: 3, t: 'They order', sub: 'First order of ₹499 or more unlocks it' },
-            { i: 4, t: 'You both get ₹200', sub: 'Instantly credited to your wallet' },
+            { i: 2, t: 'Friend signs up', sub: 'They apply your code in the app' },
+            { i: 3, t: 'They order', sub: 'Their first order must be delivered and kept' },
+            { i: 4, t: 'You both get points', sub: 'Credited once the return window on that order is over' },
           ].map(s => (
             <View key={s.i} style={[{ marginTop: SP.s, padding: SP.m, backgroundColor: C.white, flexDirection: 'row', alignItems: 'center' }, BORDER(1)]}>
               <View style={[{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', backgroundColor: TILE }, BORDER(1)]}>

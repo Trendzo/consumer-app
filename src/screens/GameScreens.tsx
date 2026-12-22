@@ -21,39 +21,75 @@ import {
   listNotifications, markNotificationRead, markAllNotificationsRead,
   type NotificationRow,
 } from '../services/notifications';
+import { claimDailyReward, completeStyleQuiz, getDailyReward, getLoyalty, type DailyRewardState } from '../services/loyalty';
 import {
   getWheel as getSpinWheel, play, claim as claimPrize, setPendingClaim, listRewards,
   type SpinWheel as SpinWheelData, type SpinResult, type Reward,
 } from '../services/spin';
 
-// ─── DAILY REWARD — Brutalist streak board + tap-to-reveal ──
-const WEEK_REWARDS = [10, 20, 30, 40, 50, 60, 100]; // day 7 = jackpot
-const DAY_LBL = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+// ─── DAILY REWARD — streak board, driven by the server ──
+//
+// The streak, the amounts and the claim all live on the server: this screen used to keep a
+// local array of "claimed" days and a hard-coded 374 points, so nothing was ever paid. The
+// day turns at midnight in India, so the countdown does too.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const IST_MS = 5.5 * 60 * 60 * 1000;
+const msToNextIstMidnight = () => DAY_MS - ((Date.now() + IST_MS) % DAY_MS);
+const hhmmss = (ms: number) => {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(Math.floor(t / 3600))}:${p(Math.floor((t % 3600) / 60))}:${p(t % 60)}`;
+};
 
 export function DailyRewardScreen() {
   const nav = useNavigation<any>();
-  const { showToast } = useApp();
-  const today = 4; // 0-indexed → day 5
-  const [claimed, setClaimed] = useState([true, true, true, true, false, false, false]);
+  const { showToast, requireAuth, token } = useApp();
+  const [state, setState] = useState<DailyRewardState | null>(null);
+  const [balance, setBalance] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [claiming, setClaiming] = useState(false);
   const [reward, setReward] = useState<{ label: string; sub: string } | null>(null);
-  const DAYS = [
-    { d: 1, rw: '+10' }, { d: 2, rw: '+20' }, { d: 3, rw: '+30' }, { d: 4, rw: '₹50' },
-    // Day 7 was a 🎁 emoji — the one non-icon glyph in the app. 'GIFT' keeps
-    // the calendar cell typographic like every other day label.
-    { d: 5, rw: '+50' }, { d: 6, rw: '₹100' }, { d: 7, rw: 'GIFT' },
-  ];
-  const streak = claimed.filter(Boolean).length;
-  const points = 374;
-  const REWARD_POOL = [
-    { label: '₹100 off', sub: 'On your next order' },
-    { label: '50 points', sub: 'Added to your wallet' },
-    { label: 'Free shipping', sub: 'Valid for 7 days' },
-    { label: '15% off', sub: 'Min order ₹999' },
-  ];
-  const claimToday = () => {
-    if (claimed[today]) return;
-    const next = [...claimed]; next[today] = true; setClaimed(next);
-    setReward(REWARD_POOL[today % REWARD_POOL.length]);
+  const [countdown, setCountdown] = useState(msToNextIstMidnight());
+
+  const load = useCallback(async () => {
+    if (!token) { setLoading(false); return; }
+    setLoading(true); setFailed(false);
+    try {
+      const [d, l] = await Promise.all([getDailyReward(), getLoyalty({ limit: 1 })]);
+      setState(d); setBalance(l.balancePoints);
+    } catch { setFailed(true); } finally { setLoading(false); }
+  }, [token]);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const id = setInterval(() => {
+      const left = msToNextIstMidnight();
+      // The day just turned: today's claim is open again.
+      if (left > countdown + 1000) void load();
+      setCountdown(left);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [countdown, load]);
+
+  const table = state?.table ?? [10, 20, 30, 40, 50, 60, 100];
+  const streak = state?.streak ?? 0;
+  const claimedToday = state?.claimedToday ?? false;
+  // Where the streak sits inside the repeating cycle of `table.length` days.
+  const cycleDay = streak === 0 ? 0 : ((streak - 1) % table.length) + 1;
+  const doneInCycle = claimedToday ? cycleDay : cycleDay === table.length ? 0 : cycleDay;
+  const todayIdx = claimedToday ? cycleDay - 1 : doneInCycle;
+
+  const claimToday = async () => {
+    if (!token) { requireAuth(() => { void load(); }); return; }
+    if (claiming || claimedToday) return;
+    setClaiming(true);
+    try {
+      const r = await claimDailyReward();
+      if (r.claimedNow) setReward({ label: `+${r.pointsGranted} points`, sub: 'Added to your points' });
+      await load();
+    } catch (e: any) {
+      showToast('Could not claim', e?.message || 'Try again in a moment', 'alert-circle');
+    } finally { setClaiming(false); }
   };
 
   return (
@@ -62,56 +98,71 @@ export function DailyRewardScreen() {
       <ScreenHeader title="Daily rewards" onBack={() => nav.goBack()} />
 
       <ScrollView contentContainerStyle={{ padding: SP.l, paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
-        {/* Streak + points */}
-        <View style={{ flexDirection: 'row', gap: SP.s }}>
-          <View style={[{ flex: 1, padding: SP.m, backgroundColor: '#F4F4F4' }, BORDER(1)]}>
-            <Text style={[T.micro, { color: C.dim }]}>{'Streak'}</Text>
-            <Text style={[T.h1, { color: C.ink, marginTop: 2 }]}>{streak}<Text style={[T.caption, { color: C.dim }]}> days</Text></Text>
+        {!token ? (
+          <View style={[{ padding: SP.l, backgroundColor: '#F4F4F4' }, BORDER(1)]}>
+            <Text style={[T.h3]}>Sign in to collect daily points</Text>
+            <Text style={[T.micro, { color: C.dim, marginTop: 4 }]}>Come back every day: the longer your streak, the bigger the reward.</Text>
+            <BrutalButton label="Sign in" onPress={() => requireAuth(() => { void load(); })} style={{ marginTop: SP.m }} />
           </View>
-          <View style={[{ flex: 1, padding: SP.m, backgroundColor: C.white }, BORDER(1)]}>
-            <Text style={[T.micro, { color: C.dim }]}>{'Points'}</Text>
-            <Text style={[T.h1, { marginTop: 2 }]}>{points}</Text>
+        ) : failed ? (
+          <View style={[{ padding: SP.l, backgroundColor: '#F4F4F4' }, BORDER(1)]}>
+            <Text style={[T.h3]}>Could not load your streak</Text>
+            <BrutalButton label="Try again" variant="outline" onPress={() => { void load(); }} style={{ marginTop: SP.m }} />
           </View>
-        </View>
-
-        {/* 7-day streak track */}
-        <Text style={[T.caption, { marginTop: SP.xl, marginBottom: SP.s }]}>7-day streak</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: SP.s, paddingVertical: 4 }}>
-          {DAYS.map((day, i) => {
-            const got = claimed[i];
-            const isToday = i === today;
-            return (
-              <View key={i} style={[{ width: 70, paddingVertical: SP.m, alignItems: 'center', gap: 7, backgroundColor: got ? '#F4F4F4' : C.white }, BORDER(isToday ? 2 : 1)]}>
-                <Text style={[T.micro, { color: C.dim }]}>Day {day.d}</Text>
-                {got ? <Feather name="check" size={18} color={C.ink} /> : isToday ? <Feather name="gift" size={18} color={C.ink} /> : <Feather name="lock" size={13} color={C.dim} />}
-                <Text style={[T.caption, { color: C.ink }]}>{day.rw}</Text>
+        ) : (
+          <>
+            {/* Streak + points */}
+            <View style={{ flexDirection: 'row', gap: SP.s }}>
+              <View style={[{ flex: 1, padding: SP.m, backgroundColor: '#F4F4F4' }, BORDER(1)]}>
+                <Text style={[T.micro, { color: C.dim }]}>{'Streak'}</Text>
+                <Text style={[T.h1, { color: C.ink, marginTop: 2 }]}>{loading ? '–' : streak}<Text style={[T.caption, { color: C.dim }]}> days</Text></Text>
               </View>
-            );
-          })}
-        </ScrollView>
-
-        {/* Today's reward */}
-        <View style={[{ marginTop: SP.l, padding: SP.l, backgroundColor: '#F4F4F4' }, BORDER(1)]}>
-          <Text style={[T.micro, { color: C.dim }]}>{`Today · Day ${today + 1}`}</Text>
-          {claimed[today] ? (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
-              <Feather name="check" size={20} color={C.ink} />
-              <Text style={[T.h1, { color: C.ink, textTransform: 'uppercase' }]}>Claimed</Text>
+              <View style={[{ flex: 1, padding: SP.m, backgroundColor: C.white }, BORDER(1)]}>
+                <Text style={[T.micro, { color: C.dim }]}>{'Points'}</Text>
+                <Text style={[T.h1, { marginTop: 2 }]}>{balance ?? '–'}</Text>
+              </View>
             </View>
-          ) : (
-            <Text style={[T.h1, { color: C.ink, marginTop: 4, textTransform: 'uppercase' }]}>{`${DAYS[today].rw} points`}</Text>
-          )}
-          <Text style={[T.micro, { color: C.dim, marginTop: 4 }]}>Come back daily — bigger rewards each day you keep the streak.</Text>
-          <Pressable onPress={claimToday} disabled={claimed[today]} style={[{ marginTop: SP.m, paddingVertical: 15, alignItems: 'center', backgroundColor: claimed[today] ? C.white : C.ink }, BORDER(1)]}>
-            <Text style={[T.button, { color: claimed[today] ? C.dim : C.white }]}>{claimed[today] ? 'Come back tomorrow' : 'Claim today'}</Text>
-          </Pressable>
-        </View>
 
-        {/* Countdown */}
-        <View style={[{ marginTop: SP.l, padding: SP.l, alignItems: 'center', backgroundColor: C.white }, BORDER(1)]}>
-          <Text style={[T.micro]}>Next reward unlocks in</Text>
-          <Text style={[T.monoB, { fontSize: rf(24), letterSpacing: 3, marginTop: 6 }]}>09:12:22</Text>
-        </View>
+            {/* Streak track */}
+            <Text style={[T.caption, { marginTop: SP.xl, marginBottom: SP.s }]}>{`${table.length}-day streak`}</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: SP.s, paddingVertical: 4 }}>
+              {table.map((pts, i) => {
+                const got = i < doneInCycle;
+                const isToday = i === todayIdx;
+                return (
+                  <View key={i} style={[{ width: 70, paddingVertical: SP.m, alignItems: 'center', gap: 7, backgroundColor: got ? '#F4F4F4' : C.white }, BORDER(isToday ? 2 : 1)]}>
+                    <Text style={[T.micro, { color: C.dim }]}>Day {i + 1}</Text>
+                    {got ? <Feather name="check" size={18} color={C.ink} /> : isToday ? <Feather name="gift" size={18} color={C.ink} /> : <Feather name="lock" size={13} color={C.dim} />}
+                    <Text style={[T.caption, { color: C.ink }]}>{`+${pts}`}</Text>
+                  </View>
+                );
+              })}
+            </ScrollView>
+
+            {/* Today's reward */}
+            <View style={[{ marginTop: SP.l, padding: SP.l, backgroundColor: '#F4F4F4' }, BORDER(1)]}>
+              <Text style={[T.micro, { color: C.dim }]}>{`Today · Day ${todayIdx + 1}`}</Text>
+              {claimedToday ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                  <Feather name="check" size={20} color={C.ink} />
+                  <Text style={[T.h1, { color: C.ink, textTransform: 'uppercase' }]}>Claimed</Text>
+                </View>
+              ) : (
+                <Text style={[T.h1, { color: C.ink, marginTop: 4, textTransform: 'uppercase' }]}>{`${state?.nextPoints ?? table[0]} points`}</Text>
+              )}
+              <Text style={[T.micro, { color: C.dim, marginTop: 4 }]}>Come back daily — miss a day and the streak starts over.</Text>
+              <Pressable onPress={() => { void claimToday(); }} disabled={claimedToday || claiming || loading} style={[{ marginTop: SP.m, paddingVertical: 15, alignItems: 'center', backgroundColor: claimedToday ? C.white : C.ink }, BORDER(1)]}>
+                <Text style={[T.button, { color: claimedToday ? C.dim : C.white }]}>{claimedToday ? 'Come back tomorrow' : claiming ? 'Claiming…' : 'Claim today'}</Text>
+              </Pressable>
+            </View>
+
+            {/* Countdown */}
+            <View style={[{ marginTop: SP.l, padding: SP.l, alignItems: 'center', backgroundColor: C.white }, BORDER(1)]}>
+              <Text style={[T.micro]}>{claimedToday ? 'Next reward unlocks in' : 'Today\'s reward expires in'}</Text>
+              <Text style={[T.monoB, { fontSize: rf(24), letterSpacing: 3, marginTop: 6 }]}>{hhmmss(countdown)}</Text>
+            </View>
+          </>
+        )}
 
         {/* Bonus spin */}
         <Pressable onPress={() => nav.navigate('SpinWheel')} style={[{ marginTop: SP.l, padding: SP.m, flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: C.white }, BORDER(1)]}>
@@ -138,7 +189,7 @@ export function DailyRewardScreen() {
               <Text style={[T.h1, { marginTop: 4, textAlign: 'center', textTransform: 'uppercase' }]}>{reward?.label}</Text>
             </MotiView>
             <Text style={[T.body, { color: C.dim, marginTop: 4 }]}>{reward?.sub}</Text>
-            <Pressable onPress={() => { showToast('Claimed', (reward?.label || '') + ' added to your account', 'gift'); setReward(null); }} style={[{ marginTop: SP.l, alignSelf: 'stretch', paddingVertical: 14, alignItems: 'center', backgroundColor: C.ink }, BORDER(1)]}>
+            <Pressable onPress={() => setReward(null)} style={[{ marginTop: SP.l, alignSelf: 'stretch', paddingVertical: 14, alignItems: 'center', backgroundColor: C.ink }, BORDER(1)]}>
               <Text style={[T.button, { color: C.white }]}>Awesome</Text>
             </Pressable>
           </MotiView>
@@ -582,6 +633,15 @@ export function StyleQuizScreen() {
   const [picks, setPicks] = useState<string[]>([]);
   const [done, setDone] = useState(false);
   const [xpPop, setXpPop] = useState<number | null>(null);
+  const { showToast, token } = useApp();
+
+  // Finishing the quiz pays loyalty points once per account; the server decides, so a retake pays nothing more.
+  useEffect(() => {
+    if (!done || !token) return;
+    completeStyleQuiz()
+      .then((r) => { if (r.pointsGranted > 0) showToast('Quiz complete', `+${r.pointsGranted} points added`, 'award'); })
+      .catch(() => { /* the quiz result stands; the points can be claimed on the next completion */ });
+  }, [done, token]);
 
   const advance = (tags: string[]) => {
     setPicks(p => [...p, ...tags]);
