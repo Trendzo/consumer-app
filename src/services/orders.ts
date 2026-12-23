@@ -60,6 +60,8 @@ export type GroupPlaceInput = {
   voucherCode?: string;
   pointsToRedeem?: number;
   idempotencyKey?: string;
+  /** A business buyer's GSTIN; the invoice is issued to it. The server validates it. */
+  buyerGstin?: string;
   pickupSlotId?: string;
   pickupSlotStart?: string;
   pickupSlotEnd?: string;

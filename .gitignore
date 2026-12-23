@@ -61,4 +61,4 @@ build/
 *-build.err.log
 *.aab
 *.apk
-.vscode/
+config.bat
