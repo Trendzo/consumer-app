@@ -258,6 +258,9 @@ export default function ReviewOrderScreen() {
   const [useReward, setUseReward] = useState(false);
   // Payment is picked INLINE on the page (was a bottom-sheet modal).
   const [payId, setPayId] = useState<PayId>('upi');
+  // Optional B2B purchase: empty means a normal consumer invoice.
+  const [buyerGstin, setBuyerGstin] = useState('');
+  const [gstinErr, setGstinErr] = useState<string | null>(null);
   const [pricing, setPricing] = useState<CartPricing | null>(null);
   // Distinguishes "the quote hasn't come back yet" from "the server refused to price this".
   // Money is never invented locally, so both states have to be visible rather than papered
@@ -557,6 +560,7 @@ export default function ReviewOrderScreen() {
         // Redeem points only when the customer opted in AND has a balance.
         ...(useReward && rewardPoints > 0 ? { pointsToRedeem: rewardPoints } : {}),
         ...(applyWallet ? { applyWallet: true } : {}),
+        ...(buyerGstin.trim() ? { buyerGstin: buyerGstin.trim() } : {}),
       };
       // ONE key per cart attempt. A fresh key on every press meant a timeout followed by a retry
       // placed the order twice (and charged for both); with a stable key the server replays the first
@@ -605,6 +609,8 @@ export default function ReviewOrderScreen() {
         await reportPaymentFailed(gatewayOrderId, e?.message || 'dismissed').catch(() => {});
         showToast('Payment not completed', 'Your order is saved — retry from tracking', 'credit-card');
         nav.navigate('OrderHistory');
+      } else if (e?.code === 'validation_error' && /buyerGstin/.test(e?.message ?? '')) {
+        setGstinErr('That GSTIN is not valid. Check it, or clear the field.');
       } else {
         showToast('Order failed', e?.message || 'Please try again', 'x');
       }
@@ -1015,6 +1021,22 @@ export default function ReviewOrderScreen() {
                 <Toggle on={applyWallet} onPress={() => { animateNext(); setApplyWallet((v) => !v); }} />
               </View>
             )}
+
+            <Text style={[T.h3, { marginTop: SP.xl, marginBottom: 8, textTransform: 'uppercase' }]}>Business purchase</Text>
+            <TextInput
+              value={buyerGstin}
+              onChangeText={(v) => { setBuyerGstin(v.toUpperCase()); setGstinErr(null); }}
+              placeholder="GSTIN (optional)"
+              placeholderTextColor={C.dim}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              maxLength={15}
+              accessibilityLabel="Business GSTIN, optional"
+              style={[{ padding: SP.m, color: C.ink }, BORDER(1)]}
+            />
+            <Text style={[T.caption, { color: C.dim, marginTop: 6 }]}>
+              {gstinErr ?? 'Add your GSTIN to get a business invoice you can claim credit on.'}
+            </Text>
 
             {/* PAYMENT — inline selectable rows (was a bottom-sheet modal) */}
             <Text style={[T.h3, { marginTop: SP.xl, marginBottom: 8, textTransform: 'uppercase' }]}>Payment method</Text>
